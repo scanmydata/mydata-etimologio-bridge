@@ -915,7 +915,7 @@ class MainWindow(QMainWindow):
         self.combo_filter.addItems(_FILTERS)
         self.combo_filter.setFixedWidth(160)
         self.combo_filter.setToolTip("Ποιους πελάτες να δείχνει ο πίνακας")
-        self.combo_filter.currentIndexChanged.connect(self.reload_clients)
+        self.combo_filter.currentIndexChanged.connect(self._on_client_search)
         filters.addWidget(self.combo_filter)
 
         self.search = QLineEdit()
@@ -924,8 +924,7 @@ class MainWindow(QMainWindow):
             "Φιλτράρει τη λίστα καθώς πληκτρολογείτε. Ψάχνει σε ΚΑΘΕ στήλη: "
             "ΑΦΜ, επωνυμία, κατάσταση, πλήθη, ποσά και τελευταία λήψη."
         )
-        self.search.textChanged.connect(self.reload_clients)
-        self.search.textChanged.connect(lambda _: self._update_client_filter_ui())
+        self.search.textChanged.connect(self._on_client_search)
         filters.addWidget(self.search)
 
         # Κόκκινο, και ορατό μόνο όταν υπάρχει ενεργό φίλτρο (αναζήτηση, φίλτρο
@@ -1135,7 +1134,7 @@ class MainWindow(QMainWindow):
     def _clear_client_filters(self) -> None:
         self._client_col_filter.clear()
         self.combo_filter.setCurrentIndex(0)
-        self.search.clear()  # πυροδοτεί reload_clients
+        self.search.clear()  # πυροδοτεί _on_client_search
         self._update_client_filter_ui()
 
     def _refresh_locked_notice(self) -> None:
@@ -1192,14 +1191,43 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------- δεδομένα
     def reload_clients(self) -> None:
+        """Ξαναδιαβάζει τους πελάτες από τη βάση και ξαναγεμίζει τη λίστα."""
         self._update_client_filter_ui()
         self._refresh_locked_notice()
+        self._load_client_data()
+        self._render_clients()
+        all_rows = self._client_data[0]
+        ready = sum(1 for r in all_rows if r["status"] == "ready")
+        self._set_counts_status(
+            f"{len(all_rows)} πελάτες · {ready} διαθέσιμοι · "
+            f"{len(all_rows) - ready} χωρίς κλειδί API · "
+            f"{len(self._checked)} επιλεγμένοι για λήψη"
+        )
+        self.sync_page.checked = set(self._checked)
+        self.sync_page.load_clients(self.conn)
+        self._update_selcount()
+        self._refresh_tooltips()
+        # Σημειώνουμε την τρέχουσα κατάσταση του αρχείου: ο watcher ανανεώνει
+        # μόνο όταν αλλάξει από ΑΛΛΟΝ (δείτε _poll_db).
+        self._last_db_mtime = self._db_mtime()
+
+    def _on_client_search(self, *_args) -> None:
+        """Αναζήτηση / φίλτρο «Εμφάνιση»: ΜΟΝΟ φιλτράρισμα στη μνήμη.
+
+        Κάθε πλήκτρο ξανάτρεχε όλο το `reload_clients`: τα σύνολα της χρήσης
+        πάνω σε όλα τα παραστατικά (δεκάδες χιλιάδες), τον έλεγχο κλειδιών, τη
+        λίστα της Λήψης. Στη βάση του χρήστη (88.000 παραστατικά, 262 πελάτες)
+        κάθε γράμμα «κολλούσε». Τα δεδομένα δεν αλλάζουν όσο γράφει.
+        """
+        self._update_client_filter_ui()
+        if getattr(self, "_client_data", None) is None:
+            self.reload_clients()
+            return
+        self._render_clients()
+
+    def _load_client_data(self) -> None:
+        """Το ακριβό κομμάτι: πελάτες, σύνολα χρήσης, ό,τι ψάχνει η αναζήτηση."""
         all_clients = repo.list_clients(self.conn)
-        rows = list(all_clients)
-        # Κρατάμε την τρέχουσα επιλογή ΚΑΤΑ ΑΦΜ, όχι κατά index: μετά το resort ο
-        # ίδιος index δείχνει άλλον πελάτη — γι' αυτό «άλλαζε μόνος του» ο ενεργός
-        # πελάτης μετά τη λήψη. Την επαναφέρουμε στο τέλος (_reselect_vats).
-        keep_selected = set(self._selected_vats(only_ready=False))
         stats = {
             r["client_id"]: r
             for r in self.conn.execute(
@@ -1224,7 +1252,17 @@ class MainWindow(QMainWindow):
         last_dl: dict[int, tuple[str, float]] = {}
         for cid, s in stats.items():
             last_dl[cid] = _fmt_last_download(s["last_dl"])
+        haystacks = {r["id"]: self._client_haystack(r, stats, last_dl) for r in all_clients}
+        self._client_data = (all_clients, stats, last_dl, haystacks)
 
+    def _render_clients(self) -> None:
+        """Φιλτράρει τα αποθηκευμένα δεδομένα και γεμίζει τον πίνακα (χωρίς βάση)."""
+        all_clients, stats, last_dl, haystacks = self._client_data
+        rows = list(all_clients)
+        # Κρατάμε την τρέχουσα επιλογή ΚΑΤΑ ΑΦΜ, όχι κατά index: μετά το resort ο
+        # ίδιος index δείχνει άλλον πελάτη — γι' αυτό «άλλαζε μόνος του» ο ενεργός
+        # πελάτης μετά τη λήψη. Την επαναφέρουμε στο τέλος (_reselect_vats).
+        keep_selected = set(self._selected_vats(only_ready=False))
         needle = self.search.text().strip().lower()
         mode = self.combo_filter.currentText()
 
@@ -1236,8 +1274,7 @@ class MainWindow(QMainWindow):
             rows = [r for r in rows
                     if stats.get(r["id"]) and (stats[r["id"]]["u"] or 0) > 0]
         if needle:
-            rows = [r for r in rows
-                    if needle in self._client_haystack(r, stats, last_dl)]
+            rows = [r for r in rows if needle in haystacks.get(r["id"], "")]
 
         # Ο ενεργός / μόλις προστεθείς πελάτης πάει στην κορυφή, εφόσον ο
         # χρήστης δεν έχει διαλέξει δική του ταξινόμηση (τότε σεβόμαστε αυτήν).
@@ -1332,21 +1369,6 @@ class MainWindow(QMainWindow):
         self._highlight_pinned()
         self._reselect_vats(keep_selected)
         self.table.blockSignals(False)
-
-        all_rows = all_clients
-        ready = sum(1 for r in all_rows if r["status"] == "ready")
-        self._set_counts_status(
-            f"{len(all_rows)} πελάτες · {ready} διαθέσιμοι · "
-            f"{len(all_rows) - ready} χωρίς κλειδί API · "
-            f"{len(self._checked)} επιλεγμένοι για λήψη"
-        )
-        self.sync_page.checked = set(self._checked)
-        self.sync_page.load_clients(self.conn)
-        self._update_selcount()
-        self._refresh_tooltips()
-        # Σημειώνουμε την τρέχουσα κατάσταση του αρχείου: ο watcher ανανεώνει
-        # μόνο όταν αλλάξει από ΑΛΛΟΝ (δείτε _poll_db).
-        self._last_db_mtime = self._db_mtime()
 
     def _reselect_vats(self, vats: set[str]) -> None:
         """Επαναφέρει την επιλογή του πίνακα κατά ΑΦΜ μετά από rebuild.

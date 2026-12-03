@@ -220,3 +220,48 @@ class HeadlessWorker(QObject):
             self.finished.emit(saved, skipped, failed)
         except Exception as exc:  # π.χ. BrowserNotFound
             self.failed.emit(f"{exc}\n\n{traceback.format_exc()}")
+
+
+class RowsDownloadWorker(QObject):
+    """Κατεβάζει ΤΩΡΑ συγκεκριμένα παραστατικά (τα επιλεγμένα ενός πελάτη).
+
+    Για την εκτύπωση/εξαγωγή: όσα έμειναν «σε αναμονή» (π.χ. εκτός «Έξυπνης
+    λήψης») κατεβαίνουν πριν μετρηθούν, ώστε να μη λείπουν σιωπηλά. Δικό του
+    connection, όπως κάθε worker: τα sqlite objects δεν περνούν νήματα.
+    """
+
+    message = Signal(str)
+    progress = Signal(int, int)       # done, total
+    finished = Signal(int, int)       # έγιναν PDF, έμειναν χωρίς
+    failed = Signal(str)
+
+    def __init__(self, vat: str, marks: Sequence[str]) -> None:
+        super().__init__()
+        self._vat = vat
+        self._marks = list(marks)
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    @Slot()
+    def run(self) -> None:
+        from ..reports import documents_by_marks
+        from ..sync import download_rows_now
+
+        settings = load_settings()
+        try:
+            conn = init_db(settings.db_path)
+            try:
+                rows = documents_by_marks(conn, self._vat, self._marks)
+                saved, left = download_rows_now(
+                    conn, settings, rows,
+                    progress=lambda m: self.message.emit(m),
+                    count=lambda d, t: self.progress.emit(d, t),
+                    should_cancel=self._cancel.is_set,
+                )
+            finally:
+                conn.close()
+            self.finished.emit(saved, left)
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"{exc}\n\n{traceback.format_exc()}")

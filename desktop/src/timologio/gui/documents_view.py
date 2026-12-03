@@ -1451,6 +1451,121 @@ class DocumentsView(QWidget):
 
         return documents_by_marks(self._conn, self._vat, sorted(self._checked))
 
+    def _offer_pending_download(
+        self, rows: list[sqlite3.Row], title: str
+    ) -> tuple[list[sqlite3.Row], bool] | None:
+        """Όσα επιλεγμένα είναι ακόμη «σε αναμονή»: λήψη τώρα ή συνέχεια χωρίς.
+
+        Με την «Έξυπνη λήψη» κατεβαίνουν μόνο τα αχαρακτήριστα έξοδα· τα
+        υπόλοιπα μένουν σε αναμονή. Αν ο χρήστης τα επιλέξει μαζί με όσα έχουν
+        PDF, η εκτύπωση/εξαγωγή θα τα άφηνε έξω και το πλήθος δεν θα ήταν αυτό
+        που διάλεξε. Επιστρέφει (γραμμές, «ο χρήστης ήδη απάντησε για τα χωρίς
+        PDF») ή None για ακύρωση.
+        """
+        from ..sync import downloadable_now
+
+        pending = downloadable_now(rows)
+        if not pending:
+            return rows, False
+        have = sum(1 for r in rows if r["local_path"])
+        rest = len(rows) - have - len(pending)
+        text = (
+            f"Από τα {len(rows)} επιλεγμένα παραστατικά, {have} έχουν PDF.\n\n"
+            f"{len(pending)} είναι <b>σε αναμονή</b>: δεν έχουν κατέβει ακόμη "
+            "(π.χ. έμειναν εκτός της «Έξυπνης λήψης») και θα έλειπαν."
+        ).replace("\n", "<br>")
+        if rest > 0:
+            text += f"<br>{rest} δεν έχουν PDF παρόχου."
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(title)
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setText(text)
+        fetch = box.addButton(
+            f"Λήψη των {len(pending)} και συνέχεια", QMessageBox.ButtonRole.AcceptRole
+        )
+        fetch.setObjectName("fetchPending")
+        without = box.addButton("Συνέχεια χωρίς αυτά", QMessageBox.ButtonRole.NoRole)
+        without.setObjectName("skipPending")
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(fetch)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is without:
+            return rows, True
+        if clicked is not fetch:
+            return None
+        self._download_rows_now(pending)
+        return self._selected_rows(), False
+
+    def _download_rows_now(self, rows: list[sqlite3.Row]) -> tuple[int, int]:
+        """Τρέχει τη λήψη σε δικό της νήμα, με μπάρα και «Ακύρωση»· περιμένει."""
+        from PySide6.QtCore import QEventLoop, QObject, QThread, Slot
+        from PySide6.QtWidgets import QProgressDialog
+
+        from .workers import RowsDownloadWorker
+
+        total = len(rows)
+        dialog = QProgressDialog("Λήψη παραστατικών σε αναμονή…", "Ακύρωση", 0, total, self)
+        dialog.setWindowTitle("Λήψη παραστατικών")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setMinimumWidth(460)
+        loop = QEventLoop(self)
+        result = {"saved": 0, "left": total, "error": ""}
+
+        class _Relay(QObject):
+            """Ζει στο νήμα του GUI: τα signals του worker φτάνουν εδώ queued."""
+
+            @Slot(str)
+            def message(self, text: str) -> None:
+                dialog.setLabelText(text.strip())
+
+            @Slot(int, int)
+            def progress(self, done: int, all_: int) -> None:
+                dialog.setMaximum(max(all_, 1))
+                dialog.setValue(done)
+
+            @Slot(int, int)
+            def finished(self, saved: int, left: int) -> None:
+                result.update(saved=saved, left=left)
+                loop.quit()
+
+            @Slot(str)
+            def failed(self, error: str) -> None:
+                result["error"] = error
+                loop.quit()
+
+        relay = _Relay(self)
+        thread = QThread(self)
+        worker = RowsDownloadWorker(self._vat, [r["mark"] for r in rows])
+        worker.moveToThread(thread)
+        worker.message.connect(relay.message)
+        worker.progress.connect(relay.progress)
+        worker.finished.connect(relay.finished)
+        worker.failed.connect(relay.failed)
+        dialog.canceled.connect(worker.cancel)
+        thread.started.connect(worker.run)
+        thread.start()
+        dialog.show()
+        loop.exec()
+        thread.quit()
+        thread.wait()
+        worker.deleteLater()
+        thread.deleteLater()
+        relay.deleteLater()
+        dialog.close()
+        dialog.deleteLater()
+        self.reload()
+        if result["error"]:
+            QMessageBox.warning(
+                self, "Λήψη παραστατικών",
+                "Η λήψη δεν ολοκληρώθηκε:\n\n" + result["error"].split("\n\n")[0],
+            )
+        return int(result["saved"]), int(result["left"])
+
     def _export_zip(self) -> None:
         rows = self._selected_rows()
         if not rows:
@@ -1461,6 +1576,10 @@ class DocumentsView(QWidget):
                 "(ή πατήστε «Επιλογή όλων»).",
             )
             return
+        offered = self._offer_pending_download(rows, "Εξαγωγή σε ZIP")
+        if offered is None:
+            return
+        rows = offered[0]
 
         # Για όσα δεν έχει δώσει PDF ο πάροχος υπάρχει το XML της ΑΑΔΕ. Άλλοι το
         # θέλουν (έχει εκδότη και αξίες), άλλοι στέλνουν το ZIP σε πελάτη και δεν
@@ -1528,6 +1647,10 @@ class DocumentsView(QWidget):
                 "(ή πατήστε «Επιλογή όλων»).",
             )
             return
+        offered = self._offer_pending_download(rows, "Μαζική εκτύπωση")
+        if offered is None:
+            return
+        rows, already_asked = offered
 
         paths: list[Path] = []
         printed_marks: list[str] = []
@@ -1548,7 +1671,7 @@ class DocumentsView(QWidget):
             return
 
         without = len(rows) - len(paths)
-        if without:
+        if without and not already_asked:
             answer = QMessageBox.question(
                 self, "Εκτύπωση",
                 f"{len(paths)} παραστατικά έχουν PDF και θα τυπωθούν.\n"

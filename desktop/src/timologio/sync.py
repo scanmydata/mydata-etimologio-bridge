@@ -1253,6 +1253,142 @@ def _direct_fetch_batch(
     return saved, remaining
 
 
+#: Καταστάσεις που μια λήψη «τώρα» μπορεί να τις κάνει PDF: σε αναμονή (π.χ.
+#: έμειναν εκτός «Έξυπνης λήψης») ή αποτυχίες που αξίζει να ξαναδοκιμαστούν.
+_FETCHABLE = (DocStatus.PENDING, DocStatus.FAILED_RETRYABLE, DocStatus.FAILED_PERMANENT)
+
+
+def _renderable(row: sqlite3.Row) -> bool:
+    from .download.provider import is_auto_renderable
+
+    url = row["downloading_invoice_url"] or ""
+    return bool(url) and (is_auto_renderable(url)
+                          or _is_epsilon_docviewer(row["provider_host"] or "", url))
+
+
+def downloadable_now(rows: Sequence[sqlite3.Row]) -> list[sqlite3.Row]:
+    """Όσα από τα ``rows`` δεν έχουν ακόμη PDF αλλά μπορεί να το πάρουν τώρα.
+
+    Σε αναμονή / αποτυχία με σύνδεσμο παρόχου, και «μόνο online» που γίνονται
+    PDF μόνα τους (ΕΣΚΑΠ, Alpha Ψηφιακή, Epsilon). Όχι όσα δεν έχουν σύνδεσμο ή
+    θέλουν τον χρήστη μπροστά σε browser.
+    """
+    out = []
+    for r in rows:
+        if r["local_path"]:
+            continue
+        status = r["status"]
+        if status in _FETCHABLE and r["downloading_invoice_url"]:
+            out.append(r)
+        elif status == DocStatus.VIEWER_ONLY and _renderable(r):
+            out.append(r)
+    return out
+
+
+def download_rows_now(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    rows: Sequence[sqlite3.Row],
+    *,
+    progress: ProgressFn = _noop,
+    count: Callable[[int, int], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+) -> tuple[int, int]:
+    """Κατεβάζει ΤΩΡΑ συγκεκριμένα παραστατικά (π.χ. τα επιλεγμένα για εκτύπωση).
+
+    Πρώτα το PDF του παρόχου, γρήγορα και παράλληλα· ό,τι ο πάροχος δείχνει μόνο
+    ως σελίδα και γίνεται PDF μόνο του, περνά από τον αόρατο browser (η Epsilon
+    από τον κρυφό Chrome) — όπως στην κανονική λήψη. Επιστρέφει (πόσα έγιναν PDF,
+    πόσα έμειναν χωρίς).
+    """
+    rows = downloadable_now(rows)
+    total = len(rows)
+    if not total:
+        return 0, 0
+    done = 0
+
+    def tick() -> None:
+        if count:
+            count(done, total)
+
+    tick()
+    saved = 0
+    direct = [r for r in rows if r["status"] in _FETCHABLE and not _renderable(r)]
+    render = [r for r in rows if _renderable(r)]
+    if direct:
+        progress(f"Λήψη {len(direct)} PDF από τον πάροχο…")
+        # Το ίδιο το δίκτυο σε νήματα· η βάση μόνο από ΑΥΤΟ το νήμα (sqlite).
+        def fetch(row: sqlite3.Row):
+            downloader = ProviderDownloader(settings)
+            try:
+                return row, downloader.fetch_pdf(row["downloading_invoice_url"]), None
+            except Exception as exc:  # noqa: BLE001 — καταγράφεται ανά γραμμή
+                return row, None, exc
+            finally:
+                downloader.close()
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futures = [pool.submit(fetch, r) for r in direct]
+            for fut in as_completed(futures):
+                row, result, exc = fut.result()
+                done += 1
+                if isinstance(exc, NotAPdf):
+                    repo.mark_viewer_only(conn, row["client_id"], row["mark"])
+                elif isinstance(exc, ProviderError):
+                    repo.mark_failed(conn, row["client_id"], row["mark"],
+                                     f"{exc.message_el}: {exc}", retryable=exc.retryable)
+                elif exc is not None:
+                    repo.mark_failed(conn, row["client_id"], row["mark"], str(exc),
+                                     retryable=True)
+                else:
+                    doc = _doc_from_row(row)
+                    path = resolve_path(settings.storage_root, row["client_vat"], doc,
+                                        client_label=row["client_label"])
+                    size, sha = write_atomic(path, result.payload)
+                    repo.mark_downloaded(conn, row["client_id"], row["mark"],
+                                         str(path.relative_to(settings.storage_root)),
+                                         size, sha)
+                    saved += 1
+                conn.commit()
+                tick()
+                if should_cancel and should_cancel():
+                    for f in futures:
+                        f.cancel()
+                    break
+    if render and not (should_cancel and should_cancel()):
+        from .download.headless import find_browser
+
+        if find_browser() is None:
+            progress(f"{len(render)} παραστατικά χρειάζονται Edge ή Chrome για να γίνουν PDF")
+        else:
+            eps, others = _split_epsilon(render)
+            base = done
+            if others:
+                progress(f"{len(others)} παραστατικά γίνονται PDF από τη σελίδα τους…")
+                s1, _f1, _left = _render_viewer_batch(
+                    conn, settings, others, headed=False, patient=False, timeout=30.0,
+                    progress=progress, should_cancel=should_cancel,
+                )
+                saved += s1
+                done = base + len(others)
+                tick()
+            if eps and not (should_cancel and should_cancel()):
+                from .download.stealth import StealthRenderer
+
+                progress(f"{len(eps)} παραστατικά Epsilon: λήψη με κρυφό Chrome…")
+                s2, _f2, _left = _render_viewer_batch(
+                    conn, settings, eps, headed=False, patient=False, timeout=60.0,
+                    progress=progress, should_cancel=should_cancel,
+                    stealth_cls=functools.partial(StealthRenderer, hidden=True),
+                )
+                saved += s2
+            done = total
+            tick()
+    if count:
+        count(total, total)
+    return saved, total - saved
+
+
 def download_viewer_only(
     conn: sqlite3.Connection,
     settings: Settings,
