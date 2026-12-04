@@ -238,7 +238,12 @@ class ProviderDownloader:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._session = requests.Session()  # σκόπιμα χωρίς auth headers
-        self._session.headers.update({"Accept": "application/pdf,*/*"})
+        # UA browser και εδώ: η Megasoft (invoicelink.megasoft.gr, πίσω από Azure
+        # Front Door) κόβει με 403 «Forbidden by WAF policy» τον UA του
+        # python-requests — και το 403 έβγαινε ως «Ο πάροχος ζητά σύνδεση». Με
+        # UA browser δίνει κανονικό PDF στο «/pdf», χωρίς σύνδεση και χωρίς browser.
+        self._session.headers.update({"Accept": "application/pdf,*/*",
+                                      "User-Agent": _BROWSER_UA})
 
     def close(self) -> None:
         self._session.close()
