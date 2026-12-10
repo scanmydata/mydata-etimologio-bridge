@@ -6286,6 +6286,7 @@ function cbPanelOpen(){const p=$('#cbPanel');return !!(p&&p.classList.contains('
 function cbSilence(){
   try{if(CB_AUDIO){CB_AUDIO.pause();CB_AUDIO.currentTime=0;CB_AUDIO=null;}}catch(e){}
   try{if(window.speechSynthesis)speechSynthesis.cancel();}catch(e){}
+  try{const v=cbDesk();if(v)v.stop();}catch(e){}
 }
 function cbTogglePanel(){const p=$('#cbPanel');p.classList.toggle('open');
   if(!p.classList.contains('open')){
@@ -6342,6 +6343,11 @@ let CB_AUDIO=null, CB_TTS_OFF=false, CB_WARMED=false, CB_MUTED=false;
 function cbWarmVoice(){
   if(CB_WARMED)return;CB_WARMED=true;
   const lang=($('#cbLang').value||'el-GR').slice(0,2);
+  // Εφαρμογή υπολογιστή: ακοή και φωνή τρέχουν ΣΕ ΑΥΤΟΝ τον υπολογιστή (δες
+  // cbDesk) — και σε λειτουργία server, όπου ο server δεν έχει μηχανές.
+  if(cbDesk()){cbDeskInit();CB_STT_OFF=false;CB_TTS_OFF=true;
+    try{cbDesk().warm(lang);}catch(e){}
+    cbDeskRefresh(()=>cbDeskOfferOnce());cbMicHint();return;}
   // Πρώτα ΤΙ υπάρχει, μετά προθέρμανση. Χωρίς αυτό, ο χρήστης του web
   // ηχογραφούσε ολόκληρη πρόταση για να πάρει 501 στο τέλος.
   fetch(API+'?voice_caps=1'+(ACCOUNT?('&account='+encodeURIComponent(ACCOUNT)):''))
@@ -6354,6 +6360,13 @@ function cbWarmVoice(){
 // Το κουμπί του μικροφώνου λέει ΤΙ θα γίνει αν το πατήσεις.
 function cbMicHint(){
   const mic=$('#cbMic');if(!mic)return;
+  if(cbDesk()){
+    mic.disabled=false;mic.style.opacity='';
+    const st=CB_DESK&&CB_DESK.stt;
+    mic.title=st&&st.ready
+      ? 'Φωνητική εντολή — ελληνική αναγνώριση σε αυτόν τον υπολογιστή, εκτός δικτύου'
+      : 'Φωνητική εντολή — χρειάζεται μία λήψη της ελληνικής αναγνώρισης φωνής'+(st&&st.mb?(' (~'+st.mb+' MB)'):'');
+    return;}
   const browserSR=!cbEmbedded()&&!!(window.SpeechRecognition||window.webkitSpeechRecognition);
   const secure=!!window.isSecureContext;
   const ok=secure&&(!CB_STT_OFF||browserSR);
@@ -6371,14 +6384,98 @@ function cbMicHint(){
           ? 'Φωνητική εντολή μέσω του browser (χρειάζεται σύνδεση στο internet)'
           : 'Δεν υπάρχει φωνητική αναγνώριση σε αυτή την εγκατάσταση — γράψε την εντολή';
 }
+// --- Φωνή/ακοή της εφαρμογής υπολογιστή (QWebChannel → window.etimVoice) ---
+//
+// Η εφαρμογή υπολογιστή κουβαλά δικές της μηχανές: ελληνική ακοή (Parakeet
+// Greek) και φωνή (Pocket TTS Greek), που κατεβαίνουν ΜΙΑ φορά όταν τις ζητήσει
+// ο χρήστης, και τον Piper ως φωνή μέχρι τότε. Δουλεύουν ίδια σε λειτουργία
+// server και offline, χωρίς να ταξιδεύει ήχος. Στον browser δεν υπάρχει γέφυρα
+// — εκεί μένει η φωνή/αναγνώριση του browser (Chrome/Edge), όπως πάντα.
+let CB_DESK=null,CB_DESK_ON=false,CB_DESK_PENDING={},CB_DESK_DL=null,CB_DESK_WANT_MIC=false;
+function cbDesk(){
+  const v=window.etimVoice;
+  return (isEmbedded()&&v&&typeof v.status==='function')?v:null;
+}
+function cbDeskInit(){
+  const v=cbDesk();if(!v||CB_DESK_ON)return;CB_DESK_ON=true;
+  try{v.event.connect(cbDeskEvent);}catch(e){}
+}
+function cbDeskRefresh(after){
+  const v=cbDesk();if(!v)return;
+  try{v.status(j=>{try{CB_DESK=JSON.parse(j);}catch(e){}cbMicHint();if(after)after();});}catch(e){}
+}
+function cbB64(buf){
+  const b=new Uint8Array(buf);let s='';
+  for(let i=0;i<b.length;i+=0x8000)s+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000));
+  return btoa(s);
+}
+function cbDeskMissingMb(){
+  if(!CB_DESK)return 0;
+  return (CB_DESK.stt&&!CB_DESK.stt.ready?CB_DESK.stt.mb:0)+(CB_DESK.tts&&!CB_DESK.tts.ready?CB_DESK.tts.mb:0);
+}
+// Μία φορά ανά εγκατάσταση, όταν ανοίξει ο βοηθός: πρόταση λήψης. Ο χρήστης
+// μπορεί να πει «αργότερα» — το μικρόφωνο θα το ξαναπροτείνει όταν το πατήσει.
+function cbDeskOfferOnce(){
+  if(!CB_DESK||!cbDeskMissingMb()||CB_DESK_DL)return;
+  if(CB_DESK.stt&&CB_DESK.stt.downloading||CB_DESK.tts&&CB_DESK.tts.downloading)return;
+  try{if(localStorage.getItem('cbDeskOffer'))return;localStorage.setItem('cbDeskOffer','1');}catch(e){}
+  cbDeskOffer(false);
+}
+function cbDeskOffer(fromMic){
+  if(!CB_DESK)return;
+  if(CB_DESK.engine===false){cbBot('Η τοπική μηχανή φωνής δεν φορτώνει σε αυτόν τον υπολογιστή ('+(CB_DESK.problem||'')+'). Γράψε την εντολή εδώ.');return;}
+  CB_DESK_WANT_MIC=!!fromMic;
+  const mb=cbDeskMissingMb();
+  const size=mb>=1024?((mb/1024).toFixed(1).replace('.',',')+' GB'):(mb+' MB');
+  cbAdd((fromMic?'Για τη φωνητική εντολή χρειάζεται η ελληνική αναγνώριση φωνής. ':'')
+    +'Μπορώ να κατεβάσω ΜΙΑ φορά (~'+size+') ελληνική ακοή και φωνή που τρέχουν σε αυτόν τον υπολογιστή, εκτός δικτύου: '
+    +'ακριβέστερη αναγνώριση και πολύ πιο φυσική άρθρωση. Μένουν στον υπολογιστή — οι ενημερώσεις δεν τις ξανακατεβάζουν.','bot',
+    '<div class="cbAct"><button class="go" onclick="cbDeskDownload()">⬇ Λήψη τώρα</button><button onclick="this.parentNode.remove()">Αργότερα</button></div>');
+}
+function cbDeskDownload(){
+  const v=cbDesk();if(!v)return;cbDeskInit();
+  if(!CB_DESK_DL){
+    CB_DESK_DL=cbAdd('⬇ Λήψη μοντέλων φωνής…','bot','<div class="cbAct"><button onclick="cbDeskCancel()">Διακοπή</button></div>');
+  }
+  try{v.download('all');}catch(e){cbBot('Η λήψη δεν ξεκίνησε: '+e.message);}
+}
+function cbDeskCancel(){try{const v=cbDesk();if(v)v.cancelDownload();}catch(e){}}
+function cbDeskDlText(t,keepCancel){
+  if(!CB_DESK_DL)return;
+  CB_DESK_DL.innerHTML=esc(t)+(keepCancel?'<div class="cbAct"><button onclick="cbDeskCancel()">Διακοπή</button></div>':'');
+}
+function cbDeskEvent(json){
+  let d={};try{d=JSON.parse(json);}catch(e){return;}
+  if(d.type==='progress'){
+    cbDeskDlText('⬇ Λήψη μοντέλων φωνής: '+String(d.pct).replace('.',',')+'% ('+d.done_mb+' / '+d.total_mb+' MB)',true);return;}
+  if(d.type==='ready'){
+    if(d.kind!=='all')return;
+    const had=!!CB_DESK_DL;cbDeskDlText('✔ Τα μοντέλα φωνής κατέβηκαν.',false);CB_DESK_DL=null;
+    cbDeskRefresh(()=>{
+      try{const v=cbDesk();if(v)v.warm(($('#cbLang').value||'el').slice(0,2));}catch(e){}
+      if(had)cbBot(CB_DESK_WANT_MIC?'Έτοιμο! Πάτα το μικρόφωνο και πες την εντολή.':'Έτοιμο! Από τώρα ακούω και μιλάω ελληνικά από αυτόν τον υπολογιστή.');
+      CB_DESK_WANT_MIC=false;});
+    return;}
+  if(d.type==='cancelled'){cbDeskDlText('Η λήψη σταμάτησε. Όταν τη ξαναζητήσεις θα συνεχίσει από εκεί που έμεινε.',false);CB_DESK_DL=null;return;}
+  if(d.type==='error'){cbDeskDlText('',false);CB_DESK_DL=null;cbBot('Η λήψη των μοντέλων φωνής απέτυχε: '+(d.message||''));return;}
+  if(d.type==='stt'){
+    if(!CB_DESK_PENDING[d.id])return;delete CB_DESK_PENDING[d.id];
+    if(d.missing){cbDeskRefresh(()=>cbDeskOffer(true));return;}
+    if(!d.ok){cbBot('Η αναγνώριση απέτυχε: '+(d.message||''));return;}
+    if(!(d.text||'').trim()){cbBot('Δεν κατάλαβα τι είπες — δοκίμασε ξανά ή γράψε το.');return;}
+    $('#cbInput').value=d.text.trim();cbSubmitText();return;}
+}
 function cbSpeak(t,retried){
   // Ο βοηθός μιλά ΜΟΝΟ με ανοιχτό παράθυρο. Μια απάντηση που άργησε (π.χ.
   // αναγνώριση φωνής) δεν πρέπει να ξεκινήσει να μιλά αφού έκλεισες.
   if(!cbPanelOpen())return;
   if(CB_MUTED)return;
   const lang=($('#cbLang').value||'el-GR').slice(0,2);
-  const text=t.replace(/[•✔🔇➕📤💾👁⏰💶🧾🚚🏢👤]/gu,'').trim();
+  const text=t.replace(/[•✔🔇➕📤💾👁⏰💶🧾🚚🏢👤⬇⏳🎙]/gu,'').trim();
   if(!text)return;
+  // Εφαρμογή υπολογιστή: η δική της φωνή (ελληνικό Pocket TTS όταν έχει
+  // κατέβει, αλλιώς ο Piper που ταξιδεύει μαζί της).
+  {const v=cbDesk();if(v){try{v.speak(text,lang);return;}catch(e){}}}
   // 1η επιλογή στο web: η φωνή του ίδιου του browser.
   if(cbPreferBrowserVoice()){
     const voice=cbBrowserVoice(lang);
@@ -6529,6 +6626,9 @@ function cbToggleMic(){
   if(!window.isSecureContext){
     cbBot('Η φωνή χρειάζεται ασφαλή σύνδεση: άνοιξε την εφαρμογή με https:// (ή από τον ίδιο τον υπολογιστή) και δοκίμασε ξανά. Μέχρι τότε γράψε την εντολή εδώ.');
     return;}
+  if(cbDesk()){
+    if(CB_DESK&&CB_DESK.stt&&!CB_DESK.stt.ready){cbDeskOffer(true);return;}
+    cbStartLocalRec();return;}
   // Σειρά προτίμησης — δες cbPreferBrowserVoice(). Η δεύτερη μηχανή είναι
   // πάντα εφεδρεία της πρώτης.
   for(const engine of (cbPreferBrowserVoice()?['browser','server']:['server','browser'])){
@@ -6566,6 +6666,12 @@ async function cbStopLocalRec(){
   CB_CTXA=null;
   if(!wav){cbBot('Δεν ηχογραφήθηκε τίποτα.');return;}
   cbAdd('⏳ Αναγνώριση…','bot');
+  if(cbDesk()){
+    const id='r'+Date.now();
+    CB_DESK_PENDING[id]=1;
+    try{cbDesk().transcribe(id,cbB64(wav),($('#cbLang').value||'el').slice(0,2));}
+    catch(e){delete CB_DESK_PENDING[id];cbBot('Η αναγνώριση απέτυχε: '+e.message);}
+    return;}
   try{
     const fd=new FormData();fd.append('audio',new Blob([wav],{type:'audio/wav'}),'cmd.wav');
     fd.append('stt','1');fd.append('lang',($('#cbLang').value||'el').slice(0,2));

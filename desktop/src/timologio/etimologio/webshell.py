@@ -375,6 +375,12 @@ class EtimologioWebShell(QWidget):
 
         self._channel = QWebChannel(self)
         self._channel.registerObject("etimHost", self._host)
+        # Η ακοή/φωνή του βοηθού τρέχει ΣΕ ΑΥΤΟΝ τον υπολογιστή — και σε thin,
+        # όπου ο server δεν έχει μηχανές (δες voicehub).
+        from .voicehub import VoiceHub
+
+        self._voice = VoiceHub(self._service.data_dir, self)
+        self._channel.registerObject("etimVoice", self._voice)
         self._view.page().setWebChannel(self._channel)
 
         source = QFile(":/qtwebchannel/qwebchannel.js")
@@ -388,7 +394,9 @@ class EtimologioWebShell(QWidget):
         script.setSourceCode(
             code
             + "\nnew QWebChannel(qt.webChannelTransport,function(c){"
-            "window.etimHost=c.objects.etimHost;});\n"
+            "window.etimHost=c.objects.etimHost;"
+            "window.etimVoice=c.objects.etimVoice||null;"
+            "try{window.dispatchEvent(new Event('etimhostready'));}catch(e){}});\n"
         )
         script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentCreation)
         script.setWorldId(QWebEngineScript.ScriptWorldId.MainWorld)
@@ -487,6 +495,11 @@ class EtimologioWebShell(QWidget):
             self._view.stop()
             self._view.setUrl(QUrl("about:blank"))
         except RuntimeError:
+            pass
+        try:
+            self._voice.stop()
+            self._voice.cancelDownload()
+        except (AttributeError, RuntimeError):
             pass
         self._service.stop()
 

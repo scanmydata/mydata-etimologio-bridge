@@ -167,74 +167,12 @@ Get-ChildItem $voiceDir -File | Where-Object {
 $voiceSize = [math]::Round(((Get-ChildItem $piperDir -Recurse -File | Measure-Object Length -Sum).Sum/1MB), 1)
 Write-Host ("   OK: " + (Get-ChildItem $voiceDir -Filter *.onnx).Count + " voices (" + $voiceSize + " MB)") -ForegroundColor DarkGray
 
-# --- whisper.cpp: η ΑΝΑΓΝΩΡΙΣΗ φωνής του βοηθου -----------------------------
-# Το Web Speech API θελει υπηρεσια της Google. Μεσα στο QtWebEngine δεν υπαρχει
-# και η κληση ΠΑΓΩΝΕΙ ολοκληρη την εφαρμογη. Το ελληνικο μοντελο του Vosk ειναι
-# ~1.1 GB (δεκαπλασιο του installer)· το whisper.cpp base ειναι πολυγλωσσο,
-# ~142 MB και τρεχει σε CPU. Δεν μπαινει στο git.
-Write-Host "== 3.7/5  whisper.cpp STT (installer\whisper) ==" -ForegroundColor Cyan
-$sttDir = Join-Path $PSScriptRoot "whisper"
-$sttExe = Join-Path $sttDir "whisper-cli.exe"
-New-Item -ItemType Directory -Force $sttDir | Out-Null
-# Ο,τι χρειαζεται ΜΟΝΟ για `whisper-cli -m <model> -f <wav>`. Τα ggml-cpu-*.dll
-# τα φορτωνει το ggml στην εκτελεση, αναλογα με τον επεξεργαστη -- μενουν ολα.
-$sttKeep = @("whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-base.dll")
-# ΠΡΟΣΟΧΗ: "ggml-base.dll" ειναι backend του ggml -- ΔΕΝ ειναι το μοντελο.
-$sttModelName = "ggml-small-q5_1.bin"
-if (-not (Test-Path $sttExe)) {
-    $sttZip = Join-Path $env:TEMP "whisper-bin-x64.zip"
-    $sttUrl = "https://github.com/ggml-org/whisper.cpp/releases/latest/download/whisper-bin-x64.zip"
-    Write-Host "   downloading speech-recognition engine..." -ForegroundColor DarkGray
-    try {
-        Invoke-WebRequest -Uri $sttUrl -OutFile $sttZip -UseBasicParsing
-        $sttTmp = Join-Path $env:TEMP "whisper_extract"
-        Remove-Item $sttTmp -Recurse -Force -ErrorAction SilentlyContinue
-        Expand-Archive -Path $sttZip -DestinationPath $sttTmp -Force
-        # Το zip αλλαζει διαταξη αναμεσα σε εκδοσεις (Release\ ή ριζα): παιρνουμε
-        # ο,τι ειναι exe/dll, οπου κι αν βρισκεται.
-        Get-ChildItem $sttTmp -Recurse -Include *.exe, *.dll |
-            ForEach-Object { Copy-Item $_.FullName $sttDir -Force }
-        # ...και μετα ΠΕΤΑΜΕ ο,τι δεν τρεχει η εφαρμογη. Το zip κουβαλα ολα τα
-        # παραδειγματα του whisper.cpp: talk-llama, wchess, parakeet, server,
-        # stream, benchmarks, tests, SDL2. Χωρις αυτο το κλαδεμα ο installer
-        # φουσκωσε κατα ~10 MB σε σκουπιδια που δεν καλει κανεις.
-        Get-ChildItem $sttDir -File | Where-Object {
-            $_.Name -notin $sttKeep -and $_.Name -notlike "ggml-cpu-*.dll" -and $_.Name -notlike "ggml-*.bin"
-        } | Remove-Item -Force
-        Remove-Item $sttZip -Force -ErrorAction SilentlyContinue
-        Remove-Item $sttTmp -Recurse -Force -ErrorAction SilentlyContinue
-    } catch {
-        Write-Host "   WARNING: speech-recognition engine not downloaded" -ForegroundColor Yellow
-    }
-}
-# Μοντελο: small κβαντισμενο (q5_1), ΟΧΙ base. Μετρημενο με ιδιες προτασεις --
-# το base εβγαζε "Αν εξετας τα τυστικα" για "ανοιξε τα στατιστικα" και "Νεος
-# πελατις" για "νεος πελατης": αχρηστο για εντολες. Το small-q5_1 τα πιανει,
-# με +34 MB. (Δοκιμαστηκε και --prompt με λεξιλογιο τιμολογησης: ΧΕΙΡΟΤΕΡΕΥΕΙ
-# τα αποτελεσματα, εβγαζε "???" -- μην το ξαναβαλεις.)
-$sttModel = Join-Path $sttDir $sttModelName
-if (-not (Test-Path $sttModel)) {
-    $modelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$sttModelName"
-    Write-Host "   downloading speech model (~182 MB)..." -ForegroundColor DarkGray
-    try {
-        Invoke-WebRequest -Uri $modelUrl -OutFile $sttModel -UseBasicParsing
-    } catch {
-        Write-Host "   WARNING: speech model not downloaded" -ForegroundColor Yellow
-    }
-}
-# Η φωνητικη εντολη ειναι προαιρετικη: αν λειψει, το backend απανται 501 και το
-# UI ζηταει γραπτη εντολη. Δεν ριχνουμε το build γι' αυτο.
-# Το κλαδεμα ξανατρεχει και σε ηδη κατεβασμενο φακελο: ενα build απο παλιοτερο
-# checkout ειχε αφησει ολα τα παραδειγματα μεσα.
-Get-ChildItem $sttDir -File | Where-Object {
-    $_.Name -notin $sttKeep -and $_.Name -notlike "ggml-cpu-*.dll" -and $_.Name -ne $sttModelName
-} | Remove-Item -Force -ErrorAction SilentlyContinue
-if ((Test-Path $sttExe) -and (Test-Path $sttModel)) {
-    $sttSize = [math]::Round(((Get-ChildItem $sttDir -Recurse -File | Measure-Object Length -Sum).Sum/1MB), 1)
-    Write-Host ("   OK: speech recognition bundled (" + $sttSize + " MB)") -ForegroundColor DarkGray
-} else {
-    Write-Host "   NOTE: building WITHOUT speech recognition" -ForegroundColor Yellow
-}
+# --- Αναγνωριση φωνης: ΔΕΝ μπαινει πια στον installer -------------------------
+# Το whisper.cpp small (182 MB) αντικατασταθηκε απο το Parakeet Greek, που
+# κατεβαινει μια φορα την πρωτη φορα που το ζητα ο χρηστης (μαζι με την
+# ελληνικη φωνη Pocket TTS) -- δες src\timologio\etimologio\voicemodels.py.
+# Ο φακελος installer\whisper απο παλιοτερα builds αγνοειται απο το spec.
+Write-Host "== 3.7/5  Speech recognition: downloaded on first use (not bundled) ==" -ForegroundColor Cyan
 
 # --- Φορητή PHP για το e-Τιμολόγιο Pro ---------------------------------------
 # Το backend του e-Τιμολόγιο είναι PHP. Για να δουλεύει η offline λειτουργία σε

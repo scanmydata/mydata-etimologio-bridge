@@ -11,6 +11,13 @@ import re
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
+def _try_data(name):
+    try:
+        return collect_data_files(name)
+    except Exception:
+        return []
+
+
 def _try_submods(name):
     # Optional package: collect_submodules raises when it's absent from the build
     # env (undetected-chromedriver is installed only in the gui extra).
@@ -148,28 +155,14 @@ PIPER = [
     if not entry[0].endswith("libtashkeel_model.ort")
 ]
 
-# --- Η ΑΚΟΗ του βοηθού (whisper.cpp) -----------------------------------------
-# Το `webkitSpeechRecognition` του QtWebEngine δείχνει σε υπηρεσία της Google
-# που δεν υπάρχει: η κλήση δεν αποτυγχάνει, **παγώνει την εφαρμογή**. Το
-# whisper.cpp με το μοντέλο `small-q5_1` (~182 MB) τρέχει τοπικά σε CPU — έκτο
-# του ελληνικού Vosk. Το `base` δοκιμάστηκε και ΚΟΠΗΚΕ: έβγαζε «Αν εξέτας τα
-# τυστικά» για «άνοιξε τα στατιστικά». Το κατεβάζει το build.ps1· αν λείψει, το
-# backend απαντά 501 και ο βοηθός ζητά γραπτή εντολή.
-#: Ό,τι χρειάζεται ΜΟΝΟ το `whisper-cli -m <model> -f <wav>`. Το επίσημο zip
-#: κουβαλά ολόκληρο το σετ παραδειγμάτων (talk-llama, wchess, parakeet, server,
-#: stream, benchmarks, tests, SDL2). Το `build.ps1` τα κλαδεύει· ο έλεγχος
-#: επαναλαμβάνεται εδώ γιατί ένας φάκελος από παλιότερο build τα ξαναφέρνει.
-#: ⚠️ Το `ggml-base.dll` είναι backend του ggml — ΔΕΝ είναι το μοντέλο.
-_WHISPER_KEEP = {"whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-base.dll"}
-WHISPER = [
-    entry for entry in _tree(os.path.join(SPECPATH, "whisper"), "whisper")
-    if os.path.basename(entry[0]) in _WHISPER_KEEP
-    # Το ggml διαλέγει στην εκτέλεση παραλλαγή ανά επεξεργαστή — μένουν όλες.
-    or os.path.basename(entry[0]).startswith("ggml-cpu-")
-    # Το μοντέλο, όποιο κι αν είναι (`speech.whisper_model` παίρνει το μεγαλύτερο).
-    or (os.path.basename(entry[0]).startswith("ggml-")
-        and entry[0].endswith(".bin"))
-]
+# --- Η ΑΚΟΗ και η ελληνική ΦΩΝΗ του βοηθού (ONNX Runtime) ----------------------
+# Το whisper.cpp `small` (182 MB μέσα στον installer) ΒΓΗΚΕ: έκανε λάθος σε μία
+# στις τρεις ελληνικές λέξεις. Τη θέση του πήραν το Parakeet Greek (ακοή) και το
+# Pocket TTS Greek (φωνή) — αλλά τα μοντέλα ΔΕΝ μπαίνουν εδώ: κατεβαίνουν μία
+# φορά, την πρώτη φορά που τα ζητά ο χρήστης (etimologio/voicemodels.py). Εδώ
+# μπαίνει μόνο ό,τι τα τρέχει: onnxruntime + numpy + sentencepiece + onnx-asr
+# (με τα δικά του δεδομένα προεπεξεργασίας ήχου).
+ONNX_ASR = _try_data("onnx_asr")
 
 a = Analysis(
     [os.path.join(ROOT, "entry.py")],
@@ -203,7 +196,7 @@ a = Analysis(
             os.path.join(ROOT, "docs", "etim-manual.pdf"),
         )
         if os.path.exists(path)
-    ] + TZDATA + BACKEND + PHPRT + VOICE + PIPER + WHISPER,
+    ] + TZDATA + BACKEND + PHPRT + VOICE + PIPER + ONNX_ASR,
     # websocket-client (import name «websocket») το φορτώνει το headless module
     # με τοπικό import, οπότε το PyInstaller δεν το βλέπει από το στατικό δέντρο.
     # websocket-client (import name «websocket») και openpyxl φορτώνονται με
@@ -220,6 +213,8 @@ a = Analysis(
         + collect_submodules("qrcode")
         + _try_submods("undetected_chromedriver")
         + _try_submods("selenium")
+        + _try_submods("onnx_asr")
+        + ["onnxruntime", "sentencepiece", "numpy"]
         + ["et_xmlfile", "tzdata"]
     ),
     hookspath=[],
@@ -241,7 +236,8 @@ a = Analysis(
         "PySide6.QtOpenGLWidgets", "PySide6.QtSql", "PySide6.QtPdfWidgets",
         # ΣΗΜ.: το PySide6.QtPdf ΔΕΝ εξαιρείται πλέον — το χρειάζεται η μαζική
         # εκτύπωση (gui/printing.py) για να αποδώσει τα PDF στον εκτυπωτή.
-        "tkinter", "matplotlib", "numpy", "pandas", "PIL", "scipy",
+        # Το numpy ΔΕΝ εξαιρείται πλέον: το χρειάζονται οι μηχανές φωνής.
+        "tkinter", "matplotlib", "pandas", "PIL", "scipy",
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,

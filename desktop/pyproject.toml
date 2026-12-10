@@ -1,6 +1,6 @@
 [project]
 name = "timologio-downloader"
-version = "0.4.56"
+version = "0.4.57"
 description = "Μαζική λήψη παραστατικών myDATA (ΑΑΔΕ) για πολλαπλούς πελάτες"
 readme = "README.md"
 authors = [
@@ -32,6 +32,12 @@ gui = [
     # absent at runtime the download falls back to the visible headed pass.
     "undetected-chromedriver>=3.5.5",
     "selenium>=4.5",
+    # Ελληνική ακοή (Parakeet Greek μέσω onnx-asr) και φωνή (Pocket TTS Greek) του
+    # βοηθού. Τα μοντέλα κατεβαίνουν στην πρώτη χρήση· εδώ μόνο οι μηχανές.
+    "onnxruntime>=1.20",
+    "numpy>=2.0",
+    "sentencepiece>=0.2",
+    "onnx-asr>=0.12",
 ]
 # Φωνητική είσοδος για τον ψηφιακό βοηθό, εκτός δικτύου. Ξεχωριστό extra και όχι
 # μέρος του `gui`: σέρνει native βιβλιοθήκες και απαιτεί το ελληνικό μοντέλο

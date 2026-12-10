@@ -13,7 +13,7 @@
 ; Software\scanmydata\TimologioDownloader (εκεί ζει ο φάκελος δεδομένων —
 ; μια αλλαγή εκεί θα άνοιγε την εφαρμογή σε ΑΔΕΙΑ βάση).
 #define AppName        "ScanmyData Suite"
-#define AppVersion     "0.4.56"
+#define AppVersion     "0.4.57"
 #define AppPublisher   "scanmydata"
 #define AppExeName     "TimologioDownloader.exe"
 
@@ -176,6 +176,11 @@ Root: HKCU; Subkey: "Software\scanmydata\TimologioDownloader"; ValueType: string
 Name: "{code:GetDataDir}"; Flags: uninsneveruninstall; Check: ShouldCreateDataDirs
 Name: "{code:GetDataDir}\data"; Flags: uninsneveruninstall; Check: ShouldCreateDataDirs
 Name: "{code:GetDataDir}\backups"; Flags: uninsneveruninstall; Check: ShouldCreateDataDirs
+
+[InstallDelete]
+; Η αναγνώριση φωνής whisper.cpp (~191 MB) βγήκε από την 0.4.57: η ελληνική ακοή
+; κατεβαίνει πλέον στην πρώτη χρήση. Χωρίς αυτό, μια ενημέρωση την άφηνε στον δίσκο.
+Type: filesandordirs; Name: "{app}\_internal\whisper"
 
 [Run]
 ; --show: ακόμη κι αν επιλέχθηκε «εκκίνηση στο tray», η ΠΡΩΤΗ εμφάνιση μετά την
