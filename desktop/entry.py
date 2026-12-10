@@ -12,6 +12,18 @@ import traceback
 
 
 def main() -> int:
+    # Κρυφός έλεγχος της φωνής ΜΕΣΑ στο πακεταρισμένο exe (υποστήριξη/build):
+    #   TimologioDownloader.exe --voice-selftest <φάκελος δεδομένων> <αρχείο αποτελέσματος>
+    if len(sys.argv) >= 4 and sys.argv[1] == "--voice-selftest":
+        try:
+            from timologio.etimologio.localvoice import selftest
+
+            result = selftest(sys.argv[2])
+        except Exception:
+            result = "FAIL\n" + traceback.format_exc()
+        with open(sys.argv[3], "w", encoding="utf-8") as fh:
+            fh.write(result)
+        return 0 if result.startswith("OK") else 1
     try:
         from timologio.gui.app import main as gui_main
 

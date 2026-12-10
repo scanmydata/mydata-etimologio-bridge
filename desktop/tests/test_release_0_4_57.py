@@ -246,7 +246,7 @@ def test_whisper_left_the_installer_and_onnx_came_in():
     assert "WHISPER" not in spec
     assert '"numpy", "pandas"' not in spec
     assert '["onnxruntime", "sentencepiece", "numpy"]' in spec
-    assert 'ONNX_ASR = _try_data("onnx_asr")' in spec
+    assert 'ONNX_ASR = _try_data("onnx_asr") + copy_metadata("onnx-asr")' in spec
     build = (ROOT / "installer/build.ps1").read_text("utf-8-sig")
     assert "whisper-bin-x64.zip" not in build and "ggml-small-q5_1.bin" not in build
     project = (ROOT / "pyproject.toml").read_text("utf-8")
@@ -288,3 +288,11 @@ def test_an_update_removes_the_old_whisper_folder():
     iss = (ROOT / "installer/timologio.iss").read_text("utf-8-sig")
     block = iss[iss.index("[InstallDelete]"):iss.index("[Run]")]
     assert 'Type: filesandordirs; Name: "{app}\\_internal\\whisper"' in block
+
+
+def test_the_exe_can_check_its_own_voice():
+    entry = (ROOT / "entry.py").read_text("utf-8")
+    assert '"--voice-selftest"' in entry
+    from timologio.etimologio.localvoice import selftest
+
+    assert selftest(ROOT / "no-such-dir").startswith("FAIL")

@@ -272,4 +272,26 @@ class GreekTTS:
         return audio.reshape(-1).astype(np.float32)
 
 
-__all__ = ["GreekSTT", "GreekTTS", "read_wav", "resample", "write_wav", "STT_RATE"]
+def selftest(data_dir) -> str:
+    """Σύνθεση → αναγνώριση με τα κατεβασμένα μοντέλα· «OK …» ή «FAIL …»."""
+    import time
+
+    from . import voicemodels
+
+    data = Path(data_dir)
+    tts_pack, stt_pack = voicemodels.tts_pack(data), voicemodels.stt_pack(data)
+    if not (voicemodels.is_ready(tts_pack) and voicemodels.is_ready(stt_pack)):
+        return "FAIL\nΤα μοντέλα δεν έχουν κατέβει σε αυτόν τον φάκελο."
+    started = time.monotonic()
+    tts = GreekTTS(tts_pack.folder)
+    stt = GreekSTT(stt_pack.folder, "int8" if stt_pack.variant == "int8" else None)
+    loaded = time.monotonic() - started
+    phrase = "Γεια σας, πώς μπορώ να σας βοηθήσω;"
+    audio = tts.synthesize(phrase, seed=1)
+    heard = stt.transcribe(audio, tts.rate)
+    ok = "βοηθήσω" in heard.lower()
+    return (f"{'OK' if ok else 'FAIL'}\nload {loaded:.1f}s · variant {stt_pack.variant}\n"
+            f"said:  {phrase}\nheard: {heard}\n")
+
+
+__all__ = ["selftest", "GreekSTT", "GreekTTS", "read_wav", "resample", "write_wav", "STT_RATE"]

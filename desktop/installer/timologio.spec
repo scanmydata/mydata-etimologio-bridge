@@ -9,7 +9,7 @@
 import os
 import re
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 def _try_data(name):
     try:
@@ -162,7 +162,9 @@ PIPER = [
 # φορά, την πρώτη φορά που τα ζητά ο χρήστης (etimologio/voicemodels.py). Εδώ
 # μπαίνει μόνο ό,τι τα τρέχει: onnxruntime + numpy + sentencepiece + onnx-asr
 # (με τα δικά του δεδομένα προεπεξεργασίας ήχου).
-ONNX_ASR = _try_data("onnx_asr")
+# ⚠️ Το onnx_asr διαβάζει την έκδοσή του από τα metadata (importlib.metadata)
+# ΚΑΤΑ ΤΟ IMPORT: χωρίς το dist-info το exe έσκαγε στο πρώτο «άκου».
+ONNX_ASR = _try_data("onnx_asr") + copy_metadata("onnx-asr")
 
 a = Analysis(
     [os.path.join(ROOT, "entry.py")],
