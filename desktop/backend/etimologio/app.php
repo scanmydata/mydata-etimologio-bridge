@@ -720,6 +720,17 @@ $__version = defined('APP_VERSION_LABEL') ? APP_VERSION_LABEL : '';
     <button class="primary" id="uiAskOk">ΟΚ</button>
   </div>
 </div></dialog>
+<!-- Αλλαγή πελάτη σε συμπληρωμένη φόρμα Έκδοσης -->
+<dialog id="custSwitch"><div class="modal-body" style="max-width:560px">
+  <div class="modal-head">👥 Αλλαγή πελάτη</div>
+  <div id="csBody" class="sub" style="margin:-4px 0 12px"></div>
+  <div id="csErr" class="sub" style="color:#fca5a5;margin-top:4px"></div>
+  <div class="row" style="margin-top:16px;justify-content:flex-end;gap:8px;flex-wrap:wrap">
+    <button class="ghost" id="csCancel">Άκυρο — μένει ο ίδιος πελάτης</button>
+    <button class="danger" id="csWipe">Καθαρισμός χωρίς αποθήκευση</button>
+    <button class="primary" id="csSave">💾 Αποθήκευση ως πρόχειρο &amp; συνέχεια</button>
+  </div>
+</div></dialog>
   <div id="busyBox" aria-live="polite"><span class="float-grip" data-float="busy" title="Σύρε για μετακίνηση · διπλό κλικ: αρχική θέση">⠿ μετακίνηση</span></div>
 
   <div id="netBar" role="status" aria-live="polite">
@@ -987,7 +998,7 @@ $__version = defined('APP_VERSION_LABEL') ? APP_VERSION_LABEL : '';
           <button class="ghost sm" onclick="wizReset()" title="Άλλαξε τύπο παραστατικού / πελάτη">↺ Αλλαγή επιλογής</button>
         </div>
         <div class="row" style="position:relative">
-          <div class="field"><label>ΑΦΜ πελάτη</label><input id="iAfm" placeholder="9 ψηφία ή αναζήτηση" autocomplete="off" oninput="lookupAfm();custAc(this)" onfocus="custAc(this)"></div>
+          <div class="field"><label>ΑΦΜ πελάτη</label><input id="iAfm" placeholder="9 ψηφία ή αναζήτηση" autocomplete="off" oninput="issueAfmInput(this)" onfocus="custAc(this)"></div>
           <div class="field grow"><label>Επωνυμία</label><input id="iName" autocomplete="off" oninput="custAc(this)" onfocus="custAc(this)"></div>
           <div id="iCustAc" class="ac-panel"></div>
         </div>
@@ -4749,24 +4760,30 @@ function custAc(el){acEl=el;const term=grFold(el.value).trim();const panel=$('#i
   const note=(!rows.length&&ISSUE_WHO)?`<div class="ac-row muted">Κανένας ${ISSUE_WHO==='pro'?'επαγγελματίας':'ιδιώτης'} — άλλαξε επιλογή ή φτιάξε νέο πελάτη.</div>`:'';
   panel.innerHTML=newRow+note+rows.map(c=>`<div class="ac-row" onmousedown="pickCust('${q1(c.vat)}')"><b>${esc(c.name||c.vat)}</b> <small>ΑΦΜ ${esc(c.vat)}${c.city?' · '+esc(c.city):''}</small></div>`).join('');
   panel.classList.add('open');}
-function pickCust(vat){const c=ALL_CUSTOMERS.map(custFields).find(x=>x.vat===vat);if(!c)return;
+async function pickCust(vat){const c=ALL_CUSTOMERS.map(custFields).find(x=>x.vat===vat);if(!c)return;
+  $('#iCustAc').classList.remove('open');
+  if(!await issueCustSwitch(c.vat,c.name))return;
   $('#iAfm').value=c.vat;$('#iName').value=c.name;$('#iAddress').value=c.address||'';$('#iCity').value=c.city||'';$('#iZip').value=c.zip||'';
-  $('#iCustAc').classList.remove('open');showIssueCls();}
+  ISSUE_AFM_FILLED=c.vat||'';issueCustMark();showIssueCls();}
 // Create a new customer from within the issue form; on save, fill the form with it.
 function newCustFromIssue(){$('#iCustAc').classList.remove('open');const typed=($('#iAfm').value||'').trim();
   // Ο ιδιώτης του οδηγού ανοίγει στην καρτέλα του ιδιώτη, χωρίς δεύτερο κλικ.
-  openCustomerModal(c=>{if(c){
+  openCustomerModal(async c=>{if(c){
+      if(!await issueCustSwitch(c.vat||'',c.name||''))return;
       // Ιδιώτης χωρίς ΑΦΜ: το πεδίο ΚΑΘΑΡΙΖΕΙ. Κρατώντας ό,τι είχε πληκτρολογηθεί,
       // η απόδειξη θα έβγαινε σε άλλον από αυτόν που μόλις επιλέχθηκε.
       $('#iAfm').value=c.vat||'';$('#iName').value=c.name||'';
       $('#iAddress').value=c.address||'';$('#iCity').value=c.city||'';$('#iZip').value=c.zip||'';
-      showIssueCls();
+      ISSUE_AFM_FILLED=c.vat||'';issueCustMark();showIssueCls();
     }},
     ISSUE_WHO==='idiot'?'':(/^\d{9}$/.test(typed)?typed:''),
     ISSUE_WHO==='idiot'?'personal':'afm');}
 document.addEventListener('click',e=>{const p=$('#iCustAc');if(p&&!e.target.closest('#iCustAc')&&e.target!==$('#iAfm')&&e.target!==$('#iName'))p.classList.remove('open');});
 // Pre-fill the issue form for a specific customer (from the Πελάτες list)
-function issueFor(vat,name){showView('issue');wizSkip(/^\d{9}$/.test(vat)?'pro':'idiot');$('#iAfm').value=vat;$('#iName').value=name||'';
+async function issueFor(vat,name){showView('issue');
+  if(!await issueCustSwitch(vat,name))return;
+  wizSkip(/^\d{9}$/.test(vat)?'pro':'idiot');$('#iAfm').value=vat;$('#iName').value=name||'';
+  issueCustMark();
   if(/^\d{9}$/.test(vat))lookupAfm();toast('Έκδοση για '+(name||vat),'ok');}
 
 let afmTimer;
@@ -4844,10 +4861,89 @@ function lookupAfm(){clearTimeout(afmTimer);
   if(!c){issueCustClear();ISSUE_AFM_FILLED='';return;}
   $('#iName').value=c.name||'';$('#iAddress').value=c.address||'';
   $('#iCity').value=c.city||'';$('#iZip').value=c.zip||'';
-  ISSUE_AFM_FILLED=afm;
+  ISSUE_AFM_FILLED=afm;issueCustMark();
   if(c.status==='created')cacheTouch('customers');
   toast(c.name?((c.status==='created'?'Νέος πελάτης από Taxisnet: ':'Πελάτης: ')+c.name):'Ο πελάτης καταχωρήθηκε','ok');
   afmMismatchFlash(c);},400);}
+
+// ---- Αλλαγή πελάτη σε συμπληρωμένη φόρμα ------------------------------------
+// Γραμμές, φόροι/κρατήσεις και σχόλια ανήκουν στον πελάτη για τον οποίο γράφτηκαν.
+// Όταν ο χρήστης πάει να αλλάξει πελάτη, ΠΡΙΝ αλλάξει οτιδήποτε ρωτάμε:
+// αποθήκευση ως πρόχειρο (με τον ΠΑΛΙΟ πελάτη), καθαρισμός χωρίς αποθήκευση,
+// ή άκυρο. Μετά τα κελιά καθαρίζουν και ο νέος πελάτης ξεκινά από άδεια φόρμα.
+let ISSUE_CUST=null,ISSUE_CUST_ASKING=false;
+function issueCustSnap(){return {vat:$('#iAfm').value.trim(),name:$('#iName').value,address:$('#iAddress').value,city:$('#iCity').value,zip:$('#iZip').value};}
+function issueCustMark(){const s=issueCustSnap();ISSUE_CUST=(s.vat||s.name.trim())?s:null;}
+function issueCustRestore(s){$('#iAfm').value=s.vat;$('#iName').value=s.name;$('#iAddress').value=s.address;$('#iCity').value=s.city;$('#iZip').value=s.zip;}
+function issueFormCounts(){
+  const lines=[...document.querySelectorAll('#iLines tbody tr')].filter(tr=>{const c=tr.querySelector('.ln-code'),p=tr.querySelector('.ln-price');
+    return (c&&c.value.trim())||(p&&elNum(p.value)>0);}).length;
+  return {lines,taxes:ITAXES.length,notes:!!($('#iNotes').value||'').trim()};}
+function issueFormDirty(){const c=issueFormCounts();return c.lines>0||c.taxes>0||c.notes;}
+function issueCustDiffers(vat,name){if(!ISSUE_CUST)return false;
+  vat=String(vat||'').trim();
+  if(ISSUE_CUST.vat||vat)return vat!==ISSUE_CUST.vat;
+  return grFold(name||'').trim()!==grFold(ISSUE_CUST.name).trim();}
+// Καθαρίζει γραμμές, φόρους/κρατήσεις και σχόλια· ο νέος πελάτης παίρνει ΝΕΟ πρόχειρο
+// (αλλιώς η επόμενη αποθήκευση θα έγραφε πάνω στο πρόχειρο του προηγούμενου).
+function issueWipeCells(){$('#iLines tbody').innerHTML='';addLine();ITAXES=[];renderTaxes();
+  $('#iNotes').value='';window.__issueTempId=null;window.__dnFromInv=null;$('#issueResult').innerHTML='';sumTotals();}
+// Η φόρμα όπως είναι → πρόχειρο στο e-timologio (χωρίς PDF, χωρίς ΑΑΔΕ/ΜΑΡΚ).
+// Ίδιο πρόχειρο αν είχε ήδη αποθηκευτεί/προεπισκοπηθεί.
+async function issueSaveDraftNow(){const lines=collectLines();
+  if(!lines.length)throw new Error('καμία πλήρης γραμμή (είδος + ποσότητα + τιμή)');
+  const ser=$('#iSeries').value;if(!ser||ser==='__new')throw new Error('δεν έχει επιλεγεί σειρά');
+  const p={lines:JSON.stringify(lines),type:$('#iType').value,issue_series:ser,payment:$('#iPay').value,issue_lang:$('#iLang').value,afm:$('#iAfm').value.trim(),name:$('#iName').value,address:$('#iAddress').value,city:$('#iCity').value,zip:$('#iZip').value};
+  if(ITAXES.length)p.taxes=JSON.stringify(taxesPayload());
+  const notes=$('#iNotes').value.trim();if(notes)p.notes=notes;
+  if(window.__issueTempId)p.temp_id=window.__issueTempId;
+  const d=await api(p);if(!d||!d.success)throw new Error((d&&d.error)||'σφάλμα');
+  return d;}
+// → 'save' | 'wipe' | 'cancel'
+function issueCustAsk(next){const d=$('#custSwitch');const c=issueFormCounts();
+  const old=ISSUE_CUST.name||ISSUE_CUST.vat;const canSave=collectLines().length>0;
+  const what=[c.lines?c.lines+(c.lines===1?' γραμμή':' γραμμές'):'',
+    c.taxes?c.taxes+(c.taxes===1?' φόρο/κράτηση':' φόρους/κρατήσεις'):'',c.notes?'σχόλια':''].filter(Boolean).join(', ');
+  $('#csBody').innerHTML='<p style="margin:6px 0">Η φόρμα έχει '+esc(what)+' για τον πελάτη <b>'+esc(old)+'</b>.</p>'
+    +'<p style="margin:6px 0">Με την αλλαγή πελάτη'+(next?' σε <b>'+esc(next)+'</b>':'')+' οι γραμμές, οι φόροι/κρατήσεις και τα σχόλια καθαρίζουν.'
+    +(canSave?' Θέλεις να αποθηκευτούν πρώτα ως πρόχειρο;':'')+'</p>'
+    +(canSave?'<p class="hint" style="margin:6px 0">Το πρόχειρο ΔΕΝ υποβάλλεται στην ΑΑΔΕ — το βρίσκεις στα «Πρόχειρα».</p>'
+             :'<p class="hint" style="margin:6px 0">Δεν υπάρχει πλήρης γραμμή (είδος + ποσότητα + τιμή), οπότε δεν γίνεται πρόχειρο.</p>');
+  $('#csErr').textContent='';$('#csSave').style.display=canSave?'':'none';
+  if(!d)return Promise.resolve(window.confirm('Αλλαγή πελάτη: η φόρμα θα καθαρίσει. Συνέχεια;')?'wipe':'cancel');
+  return new Promise(res=>{let done=false;
+    const fin=v=>{if(done)return;done=true;$('#csSave').onclick=$('#csWipe').onclick=$('#csCancel').onclick=d.onclose=null;if(d.open)d.close();res(v);};
+    $('#csCancel').onclick=()=>fin('cancel');d.onclose=()=>fin('cancel');
+    $('#csWipe').onclick=()=>fin('wipe');
+    $('#csSave').onclick=async()=>{const b=$('#csSave');if(b.disabled)return;b.disabled=true;$('#csErr').textContent='';
+      try{const r=await issueSaveDraftNow();toast('Αποθηκεύτηκε ως πρόχειρο για '+old+(r.temp_id?' · Temp ID '+r.temp_id:''),'ok');fin('save');}
+      catch(e){$('#csErr').textContent='Δεν αποθηκεύτηκε: '+e.message+'. Διόρθωσέ το, ή διάλεξε «Καθαρισμός χωρίς αποθήκευση».';}
+      finally{b.disabled=false;}};
+    try{d.showModal();}catch(e){fin('cancel');return;}
+    setTimeout(()=>{(canSave?$('#csSave'):$('#csCancel')).focus();},30);});}
+// true = προχώρα στην αλλαγή πελάτη, false = ο χρήστης ακύρωσε.
+async function issueCustSwitch(vat,name){
+  if(!issueCustDiffers(vat,name)||!issueFormDirty())return true;
+  if(ISSUE_CUST_ASKING)return false;ISSUE_CUST_ASKING=true;
+  try{const prev=ISSUE_CUST;
+    issueCustRestore(prev);                      // το πρόχειρο σώζεται με τον ΠΑΛΙΟ πελάτη
+    const a=await issueCustAsk(name||vat);
+    if(a==='cancel')return false;
+    issueWipeCells();ISSUE_CUST=null;
+    toast('Άλλαξε ο πελάτης — η φόρμα καθάρισε (γραμμές, φόροι/κρατήσεις, σχόλια)','ok');
+    return true;
+  }finally{ISSUE_CUST_ASKING=false;}}
+// Πληκτρολόγηση στο ΑΦΜ: η ερώτηση μπαίνει στο ΠΡΩΤΟ πλήκτρο που απομακρύνει
+// τη φόρμα από τον πελάτη της — πριν αλλάξει οτιδήποτε άλλο.
+function issueAfmInput(el){
+  if(ISSUE_CUST&&issueFormDirty()&&issueCustDiffers(el.value,'')){
+    const typed=el.value;el.blur();$('#iCustAc').classList.remove('open');
+    issueCustSwitch(typed,'').then(ok=>{if(!ok)return;
+      issueCustClear();ISSUE_AFM_FILLED='';$('#iAfm').value=typed;
+      el.focus();try{el.setSelectionRange(typed.length,typed.length);}catch(e){}
+      lookupAfm();custAc(el);});
+    return;}
+  lookupAfm();custAc(el);}
 // Lines editor (multi-line). Each line has a searchable product combobox that shows
 // "code - description" in the field; the dropdown offers "➕ Νέο είδος" first, then items.
 function prodText(code){const p=PRODMAP[code];return code?(code+(p&&p.desc?' - '+p.desc:'')):'';}
@@ -4930,11 +5026,15 @@ function sumTotals(){let net=0,vat=0;document.querySelectorAll('#iLines tbody tr
   const ln=Math.round(u*q*(1-d/100)*100)/100;net+=ln;vat+=Math.round(ln*rate*100)/100;
   r.querySelector('.ln-vat').textContent=rowVatLabel(r);
   const g=r.querySelector('.ln-gross');if(document.activeElement!==g)g.value=ln?elFmt(ln*(1+rate),2):'';});
+  net=Math.round(net*100)/100;vat=Math.round(vat*100)/100;
+  taxRecalc(net);
   // Taxes: withheld(1) & deductions(5) reduce payable; fees(2)/other(3)/digital(4) add.
   let plus=0,minus=0;(ITAXES||[]).forEach(t=>{if(t.type===1||t.type===5)minus+=t.amount;else plus+=t.amount;});
   $('#iNet').textContent=fmt(net);$('#iVat').textContent=fmt(vat);
   $('#iTaxPlus').textContent=fmt(plus);$('#iTaxMinus').textContent=fmt(minus);
-  $('#iPayable').textContent=fmt(net+vat+plus-minus);
+  const pay=net+vat+plus-minus;$('#iPayable').textContent=fmt(pay);
+  $('#iPayable').style.color=pay<-0.004?'#fca5a5':'';
+  $('#iPayable').title=pay<-0.004?'Οι παρακρατήσεις/κρατήσεις ξεπερνούν την αξία του παραστατικού':'';
   showIssueCls();}
 const recalcLines=sumTotals;   // back-compat alias
 
@@ -4955,9 +5055,11 @@ async function txTypeChange(){const t=$('#txType').value;const sel=$('#txCat');$
 // Extract a percentage rate from a tax-category label ("… 3%" / "1,5%") → 0.03
 function taxRateFromLabel(label){const m=(label||'').match(/(\d+(?:[.,]\d+)?)\s*%/);return m?parseFloat(m[1].replace(',','.'))/100:0;}
 // Current net (pre-VAT) total of the issue lines — the base for withholdings.
+// Ίδια στρογγυλοποίηση ανά γραμμή με τα σύνολα — αλλιώς ο φόρος βγαίνει
+// πάνω σε άλλη καθαρή αξία από αυτήν που βλέπει ο χρήστης.
 function issueNetTotal(){let net=0;document.querySelectorAll('#iLines tbody tr').forEach(r=>{
-  const u=elNum(r.querySelector('.ln-price').value);const q=parseFloat(r.querySelector('.ln-qty').value)||0;
-  const d=Math.min(parseFloat(r.querySelector('.ln-disc').value)||0,100);net+=u*q*(1-d/100);});return net;}
+  const u=price2(r.querySelector('.ln-price').value);const q=parseFloat(r.querySelector('.ln-qty').value)||0;
+  const d=Math.min(parseFloat(r.querySelector('.ln-disc').value)||0,100);net+=Math.round(u*q*(1-d/100)*100)/100;});return Math.round(net*100)/100;}
 $('#txCat')&&$('#txCat').addEventListener('change',function(){
   const t=$('#txType').value;$('#txWarn').textContent='';
   if(this.value==='__new'){createNewDeduction();return;}
@@ -4967,7 +5069,7 @@ $('#txCat')&&$('#txCat').addEventListener('change',function(){
   const rate=taxRateFromLabel(c&&c.label);
   if(rate>0){const net=issueNetTotal();const amt=Math.round(net*rate*100)/100;
     $('#txAmount').value=amt.toFixed(2);
-    $('#txWarn').textContent=`Αυτόματο ποσό: ${(rate*100).toLocaleString('el-GR')}% × καθαρή ${fmt(net)} € = ${fmt(amt)} € (μπορείς να το αλλάξεις).`;}
+    $('#txWarn').textContent=`Αυτόματο ποσό: ${(rate*100).toLocaleString('el-GR')}% × καθαρή ${fmt(net)} € = ${fmt(amt)} €. Ξαναϋπολογίζεται μόνο του όταν αλλάζουν οι αξίες — αν το αλλάξεις με το χέρι, μένει όπως το γράψεις.`;}
 });
 // Create a new custom deduction (κράτηση) and refresh the dropdown selecting it.
 async function createNewDeduction(){
@@ -4989,21 +5091,91 @@ async function saveTax(){const t=parseInt($('#txType').value,10);let cat=$('#txC
   if(!cat){$('#txErr').textContent='Επίλεξε κατηγορία.';return;}
   if(amt<=0){$('#txErr').textContent='Δώσε ποσό > 0.';return;}
   const list=(TAXCATS&&TAXCATS[TAXTYPE_KEY[t]])||[];const clabel=(list.find(c=>c.code===cat)||{}).label||cat;
-  ITAXES.push({type:t,category:cat,amount:amt,notes,label:clabel});renderTaxes();sumTotals();taxModal.close();}
-function renderTaxes(){$('#iTaxes tbody').innerHTML=ITAXES.map((t,i)=>
-  `<tr><td>${esc(TAXTYPE_NAMES[t.type]||t.type)}</td><td>${esc(t.label||t.category)}</td><td class="num">${fmt(t.amount)}</td><td>${esc(t.notes||'')}</td><td class="right"><button class="danger sm" onclick="removeTax(${i})">✕</button></td></tr>`
+  pushTax({type:t,category:cat,amount:amt,notes,label:clabel});taxModal.close();}
+function renderTaxes(){$('#iTaxes tbody').innerHTML=ITAXES.map((t,i)=>{
+  const pct=taxPctText(t.rate);let how;
+  if(t.rate>0&&!t.manual)how=`<span class="hint">↻ ${pct}% × καθαρή αξία</span>`;
+  else if(t.rate>0)how=`<span class="hint">✋ με το χέρι</span>`+(t.stale?` <span class="hint" style="color:#fcd34d">· με ${pct}% θα ήταν ${fmt(taxAutoAmount(t,issueNetTotal()))} €</span>`:'')
+    +` <button class="ghost sm" type="button" title="Υπολογισμός με ${pct}% της καθαρής αξίας" onclick="taxResetAuto(${i})">↻ ${pct}%</button>`;
+  else how=`<span class="hint">σταθερό ποσό</span>`+(t.check?` <span class="hint" style="color:#fcd34d">· ⚠ άλλαξε η καθαρή αξία — έλεγξέ το</span> <button class="ghost sm" type="button" title="Το ποσό είναι σωστό" onclick="taxConfirm(${i})">✔ Σωστό</button>`:'');
+  return `<tr data-tid="${t.id}"><td>${esc(TAXTYPE_NAMES[t.type]||t.type)}</td><td>${esc(t.label||t.category)}</td><td class="num"><input class="tx-amt" type="text" inputmode="decimal" value="${esc(elFmt(t.amount,2))}" onchange="taxEditAmount(${i},this.value)" style="width:100px;text-align:right"><div>${how}</div></td><td>${esc(t.notes||'')}</td><td class="right"><button class="danger sm" onclick="removeTax(${i})">✕</button></td></tr>`;}
 ).join('')||'<tr><td colspan="5" class="muted">Καμία εγγραφή.</td></tr>';
   $('#iTaxHint').textContent=ITAXES.length?(ITAXES.length+' εγγραφές'):'';}
 function removeTax(i){ITAXES.splice(i,1);renderTaxes();sumTotals();}
+
+// ---- Επανυπολογισμός φόρων όταν αλλάζουν οι αξίες ---------------------------
+// Φόρος με ποσοστό στην κατηγορία (παρακράτηση 20%, χαρτόσημο 3,6%, τέλος 12%…)
+// ακολουθεί την καθαρή αξία: όταν ο χρήστης αλλάζει τιμή, ποσότητα, έκπτωση ή
+// το σύνολο μιας γραμμής, το ποσό ξαναβγαίνει και του το λέμε. Ποσό που έγραψε
+// ο ίδιος μένει όπως το έγραψε — του λέμε τι θα ήταν με το ποσοστό. Τα σταθερά
+// ποσά (χωρίς %) δεν τα αγγίζουμε· τα σημαδεύουμε για έλεγχο.
+let TAXSEQ=0,TAXNOTE={},taxNoteTimer=null;
+function taxAutoAmount(t,net){return Math.round(net*t.rate*100)/100;}
+function taxPctText(rate){return (Math.round(rate*10000)/100).toLocaleString('el-GR');}
+function taxLabel(t){return (TAXTYPE_NAMES[t.type]||'Φόρος')+' «'+(t.label||t.category)+'»';}
+function pushTax(o){const net=issueNetTotal();const rate=taxRateFromLabel(o.label);
+  const t=Object.assign({},o,{id:++TAXSEQ,rate:rate>0?rate:0,base:net,manual:false,stale:false,check:false});
+  // Χωρίς γραμμές ακόμη (καθαρή 0) δεν υπάρχει «αυτόματο» ποσό να συγκριθεί:
+  // ο φόρος ακολουθεί το ποσοστό μόλις μπουν οι αξίες.
+  if(t.rate>0&&net>0)t.manual=Math.abs(taxAutoAmount(t,net)-t.amount)>=0.005;
+  ITAXES.push(t);renderTaxes();sumTotals();}
+function taxRecalc(net){let dirty=false;
+  ITAXES.forEach(t=>{
+    if(t.base===undefined)t.base=net;
+    if(Math.abs(net-t.base)<0.005)return;
+    const netFrom=t.base;t.base=net;
+    if(t.rate>0){const auto=taxAutoAmount(t,net);
+      if(!t.manual){if(Math.abs(auto-t.amount)>=0.005){taxNote(t,'auto',t.amount,auto,netFrom,net);t.amount=auto;dirty=true;}}
+      else{const st=Math.abs(auto-t.amount)>=0.005;if(st)taxNote(t,'manual',t.amount,auto,netFrom,net);if(st!==t.stale){t.stale=st;}dirty=true;}
+    }else{t.check=true;taxNote(t,'fixed',t.amount,t.amount,netFrom,net);dirty=true;}
+  });
+  if(dirty)renderTaxes();}
+function taxNote(t,kind,amtFrom,amtTo,netFrom,netTo){const n=TAXNOTE[t.id];
+  if(n){n.kind=kind;n.amtTo=amtTo;n.netTo=netTo;}else TAXNOTE[t.id]={t,kind,amtFrom,amtTo,netFrom,netTo};
+  clearTimeout(taxNoteTimer);taxNoteTimer=setTimeout(taxNoteFlush,900);}
+// Μία ειδοποίηση ανά «ριπή» αλλαγών (π.χ. όσο πληκτρολογεί μια τιμή), με το
+// πριν → μετά του κάθε φόρου.
+function taxNoteFlush(){clearTimeout(taxNoteTimer);taxNoteTimer=null;
+  const notes=Object.values(TAXNOTE);TAXNOTE={};
+  const msgs=[],manual=[];let warn=false;
+  notes.forEach(n=>{const t=n.t;if(!ITAXES.includes(t))return;
+    if(n.kind==='auto'){if(Math.abs(n.amtFrom-t.amount)<0.005)return;
+      msgs.push('↻ '+taxLabel(t)+': '+fmt(n.amtFrom)+' → '+fmt(t.amount)+' € ('+taxPctText(t.rate)+'% × '+fmt(n.netTo)+' €)'+(t.amount<0.005?' — μηδενίστηκε, δεν θα σταλεί':''));}
+    else if(n.kind==='manual'){if(!t.stale)return;manual.push(t);warn=true;
+      msgs.push('✋ '+taxLabel(t)+': έμεινε το ποσό που έγραψες ('+fmt(t.amount)+' €) — με '+taxPctText(t.rate)+'% θα ήταν '+fmt(taxAutoAmount(t,n.netTo))+' €');}
+    else if(t.check){warn=true;msgs.push('⚠ '+taxLabel(t)+': σταθερό ποσό '+fmt(t.amount)+' € — η καθαρή αξία έγινε '+fmt(n.netTo)+' €, έλεγξέ το');}
+  });
+  if(!msgs.length)return;
+  const opts=manual.length?{action:{label:'↻ Υπολογισμός με το ποσοστό',fn:()=>manual.forEach(t=>taxResetAuto(t))}}:{};
+  toast('Άλλαξε η καθαρή αξία — φόροι/κρατήσεις:\n'+msgs.join('\n'),warn?'warn':'ok',opts);}
+function taxResetAuto(x){const t=typeof x==='number'?ITAXES[x]:x;if(!t||!(t.rate>0))return;
+  const net=issueNetTotal();t.manual=false;t.stale=false;t.base=net;t.amount=taxAutoAmount(t,net);
+  renderTaxes();sumTotals();toast(taxLabel(t)+': '+fmt(t.amount)+' € ('+taxPctText(t.rate)+'% × '+fmt(net)+' €)','ok');}
+function taxConfirm(i){const t=ITAXES[i];if(!t)return;t.check=false;t.base=issueNetTotal();renderTaxes();}
+function taxEditAmount(i,v){const t=ITAXES[i];if(!t)return;const a=price2(v);
+  if(!(a>0)){toast('Δώσε ποσό > 0 — ή αφαίρεσε τη γραμμή με ✕','err');renderTaxes();return;}
+  const net=issueNetTotal();t.amount=a;t.check=false;t.base=net;
+  if(t.rate>0){t.manual=Math.abs(taxAutoAmount(t,net)-a)>=0.005;t.stale=false;
+    if(t.manual)toast(taxLabel(t)+': κρατάω το '+fmt(a)+' € που έγραψες — δεν θα ακολουθεί πια το '+taxPctText(t.rate)+'% (↻ για επαναφορά)','warn');}
+  renderTaxes();sumTotals();}
+// Ό,τι πάει στην ΑΑΔΕ: φόρος που μηδενίστηκε (π.χ. σβήστηκαν οι γραμμές) δεν στέλνεται.
+function taxesPayload(){return ITAXES.filter(t=>t.amount>=0.005).map(t=>({type:t.type,category:t.category,amount:t.amount,notes:t.notes}));}
+// Προειδοποιήσεις πριν την οριστική έκδοση.
+function taxWarnings(){return ITAXES.map(t=>{
+  if(t.amount<0.005)return taxLabel(t)+': μηδενικό ποσό — δεν θα σταλεί';
+  if(t.stale)return taxLabel(t)+': '+fmt(t.amount)+' € με το χέρι, με '+taxPctText(t.rate)+'% θα ήταν '+fmt(taxAutoAmount(t,issueNetTotal()))+' €';
+  if(t.check)return taxLabel(t)+': σταθερό ποσό '+fmt(t.amount)+' € — άλλαξε η καθαρή αξία';
+  return '';}).filter(Boolean);}
 
 // Confirmation dialog before issuing (πρόχειρο ή LIVE) — replaces the old confirm().
 function confirmIssue(){const lines=collectLines();
   if(!lines.length){toast('Πρόσθεσε τουλάχιστον μία γραμμή (είδος + ποσότητα + τιμή)','err');return;}
   const ser=$('#iSeries').value;if(!ser||ser==='__new'){toast('Επίλεξε σειρά παραστατικού','err');return;}
-  sumTotals();const tot=$('#iPayable').textContent;
+  sumTotals();taxNoteFlush();const tot=$('#iPayable').textContent;const tw=taxWarnings();
   $('#icHead').textContent='⚠ ΟΡΙΣΤΙΚΗ έκδοση στην ΑΑΔΕ';
   $('#icBody').innerHTML='<b style="color:#fca5a5">Θα υποβληθεί ΟΡΙΣΤΙΚΑ στην ΑΑΔΕ και θα λάβει ΜΑΡΚ. Δεν αναιρείται.</b><br>'
-    +'Τύπος: '+esc(invLabelByValue($('#iType').value))+' · Σειρά '+esc(ser)+'<br>Γραμμές: '+lines.length+' · Τελικό πληρωτέο: '+esc(tot)+' €';
+    +'Τύπος: '+esc(invLabelByValue($('#iType').value))+' · Σειρά '+esc(ser)+'<br>Γραμμές: '+lines.length+' · Τελικό πληρωτέο: '+esc(tot)+' €'
+    +(tw.length?'<div class="tax-warn" style="margin-top:8px;color:#fcd34d">⚠ Φόροι/κρατήσεις — έλεγξε:<br>'+tw.map(esc).join('<br>')+'</div>':'');
   $('#icOk').textContent='📤 Ναι, έκδοση στην ΑΑΔΕ';
   issueConfirm.showModal();}
 // Προεπισκόπηση: αποθηκεύει το παραστατικό ως πρόχειρο στο e-timologio (και ζητά το AADE preview).
@@ -5011,7 +5183,7 @@ async function previewInvoice(){const lines=collectLines();
   if(!lines.length){toast('Πρόσθεσε τουλάχιστον μία γραμμή','err');return;}
   const ser=$('#iSeries').value;if(!ser||ser==='__new'){toast('Επίλεξε σειρά παραστατικού','err');return;}
   const p={preview:1,lines:JSON.stringify(lines),type:$('#iType').value,issue_series:ser,payment:$('#iPay').value,issue_lang:$('#iLang').value,afm:$('#iAfm').value.trim(),name:$('#iName').value,address:$('#iAddress').value,city:$('#iCity').value,zip:$('#iZip').value};
-  if(ITAXES.length)p.taxes=JSON.stringify(ITAXES.map(t=>({type:t.type,category:t.category,amount:t.amount,notes:t.notes})));
+  if(ITAXES.length)p.taxes=JSON.stringify(taxesPayload());
   const notes=$('#iNotes').value.trim();if(notes)p.notes=notes;
   // Reuse the same draft on repeated previews so we don't pile up new drafts in Πρόχειρα.
   if(window.__issueTempId)p.temp_id=window.__issueTempId;
@@ -5049,7 +5221,7 @@ async function submitInvoice(viaIssue){const live=viaIssue===true;
   if(!lines.length){toast('Πρόσθεσε τουλάχιστον μία γραμμή (είδος + ποσότητα + τιμή)','err');return;}
   const ser=$('#iSeries').value;if(!ser||ser==='__new'){toast('Επίλεξε σειρά παραστατικού','err');return;}
   const p={lines:JSON.stringify(lines),type:$('#iType').value,issue_series:ser,payment:$('#iPay').value,issue_lang:$('#iLang').value,afm:$('#iAfm').value.trim(),name:$('#iName').value,address:$('#iAddress').value,city:$('#iCity').value,zip:$('#iZip').value};
-  if(ITAXES.length)p.taxes=JSON.stringify(ITAXES.map(t=>({type:t.type,category:t.category,amount:t.amount,notes:t.notes})));
+  if(ITAXES.length)p.taxes=JSON.stringify(taxesPayload());
   const notes=$('#iNotes').value.trim();if(notes)p.notes=notes;
   if(live)p.live=1;
   $('#issueResult').innerHTML='<span class="spin"></span> Υποβολή…';
@@ -7296,11 +7468,12 @@ async function cbApplyWithholding(pct){await loadTaxCats();
   const target=list.find(c=>Math.abs(taxRateFromLabel(c.label)*100-pct)<0.01)||list.find(c=>(c.label||'').includes(pct+'%'));
   if(!target){cbBot('⚠ Δεν βρήκα κατηγορία παρακράτησης '+pct+'% — πρόσθεσέ την χειροκίνητα από «💶 Φόρος/Κράτηση».');return;}
   const net=issueNetTotal();const amt=Math.round(net*(pct/100)*100)/100;
-  ITAXES.push({type:1,category:target.code,amount:amt,notes:'',label:target.label});renderTaxes();sumTotals();
+  pushTax({type:1,category:target.code,amount:amt,notes:'',label:target.label});
 }
 // Execute an issue command → fills the form and saves a DRAFT (preview) for review.
 async function cbDoIssue(o){cbBot('Ετοιμάζω το πρόχειρο…');
   showView('issue');wizSkip(o.retail?'idiot':'pro');await loadIssueTypes();await new Promise(r=>setTimeout(r,200));
+  if(!await issueCustSwitch(o.afm||'',o.name||'')){cbBot('Άκυρο — η φόρμα έμεινε όπως ήταν.');return;}
   if(o.afm){$('#iAfm').value=o.afm;if(/^\d{9}$/.test(o.afm)){lookupAfm();await new Promise(r=>setTimeout(r,700));}}
   if(o.name&&!$('#iName').value)$('#iName').value=o.name;
   $('#iLines tbody').innerHTML='';addLine(o.code||'',o.qty||1,o.price||'');
@@ -8315,7 +8488,7 @@ function scheduleIssue(kind){
     const lines=collectLines();if(!lines.length){toast('Πρόσθεσε τουλάχιστον μία γραμμή (είδος + ποσότητα + τιμή)','err');return;}
     const ser=$('#iSeries').value;if(!ser||ser==='__new'){toast('Επίλεξε σειρά παραστατικού','err');return;}
     const p={lines:JSON.stringify(lines),type:$('#iType').value,issue_series:ser,payment:$('#iPay').value,issue_lang:$('#iLang').value,afm:$('#iAfm').value.trim(),name:$('#iName').value,address:$('#iAddress').value,city:$('#iCity').value,zip:$('#iZip').value,live:1};
-    if(ITAXES.length)p.taxes=JSON.stringify(ITAXES.map(t=>({type:t.type,category:t.category,amount:t.amount,notes:t.notes})));
+    if(ITAXES.length)p.taxes=JSON.stringify(taxesPayload());
     const notes=$('#iNotes').value.trim();if(notes)p.notes=notes;
     payload=p;
     const nm=$('#iName').value||$('#iAfm').value||'—';

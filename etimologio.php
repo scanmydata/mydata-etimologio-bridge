@@ -3069,6 +3069,11 @@ function createInvoice(
 
     } else {
         // DRAFT — safe for testing, nothing submitted to AADE
+        // Ίδιο πρόχειρο όταν δίνεται id (π.χ. «αποθήκευση ως πρόχειρο» πριν την
+        // αλλαγή πελάτη, μετά από προεπισκόπηση): ενημερώνεται αντί να διπλασιαστεί.
+        if ($reuseTempId !== '') {
+            $invoice['tempInvoiceId'] = $reuseTempId;
+        }
         $response = curlPostInvoice($ch, BASE_URL . '/TempInvoice/savetempinvoice', $invoice);
         $data     = json_decode($response, true);
 
